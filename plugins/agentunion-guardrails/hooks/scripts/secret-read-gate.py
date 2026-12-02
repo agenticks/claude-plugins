@@ -43,11 +43,10 @@ def env_dump(w):
         clears, i = False, 0
         while i < len(args):
             a = args[i]
-            full = _common.env_long(a.split("=", 1)[0]) if a.startswith("--") else None
-            if a in ("-u", "-C") or (full in ("--unset", "--chdir") and "=" not in a):
+            if a in ("-u", "--unset"):
                 i += 2
                 continue
-            if a in ("-i", "-") or full == "--ignore-environment":  # clusters (-iv, -ui) never count
+            if a in ("-i", "--ignore-environment", "-"):
                 clears = True
             i += 1
         if clears:

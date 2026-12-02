@@ -9,7 +9,7 @@
       "name": "agentunion-guardrails",
       "source": "./plugins/agentunion-guardrails",
       "description": "Safety hooks for Claude Code: secret dumps, destructive cleanup, disk, browser duplicates; plus approval, evidence and scope gates when a .factory/ folder exists.",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "license": "Apache-2.0"
     }
   ]

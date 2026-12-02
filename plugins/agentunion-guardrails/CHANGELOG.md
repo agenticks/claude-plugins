@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.5
+
+`env` option handling is now allowlist-only, by design. The guardrails no longer model env's option grammar (GNU and BSD differ, and every round found another spelling).
+
+- In the shared parser, an `env` word sequence is accepted only if every option before the command is exactly `-i`, `--ignore-environment`, `-`, `-0`/`--null`, `-u NAME`, `--unset NAME`, `--unset=NAME` or `--`, followed by `NAME=VALUE` assignments; `--help`/`--version` only alone. Any other option token (clusters such as `-ui`/`-Ci`/`-iv`, `-a`/`--argv0`, `-P`, `-L`, `-U`, `-C`, `-S`, signal options, `--debug`, abbreviations such as `--unse`/`--ch`/`--ignore-e`, anything unknown) blocks every gate centrally with "use plain `env VAR=x cmd`". The prefix-resolution code of 0.1.4 is removed.
+- `env` with no command (or only `-0`/`--null`, `-u`, assignments) still prints the inherited environment and is blocked by `secret-read-gate`; `-i`, `--ignore-environment` and `-` clear it first and pass.
+- A line that cannot be tokenized (for example unbalanced quotes) and contains the word `env` is blocked centrally, because the allowlist could not run on it.
+
+Tests: 664 -> 753. Expectations that became stricter flipped (`--unse`, `--ch`, `--chdir=`, `--ignore-e`, `-i -v` now block).
+
 ## 0.1.4
 
 - Fix (regression in 0.1.3): `env -S 'rm -rf ~'` or `env -S 'gh pr merge 1'` was blocked only by `secret-read-gate`. The shared parser (`segments()`) now blocks, for every gate (and always-on `state-guard`), any `env` using `-S`, `-SVAL`, `--split-string[=VAL]`, or a long option that is unknown or ambiguous.

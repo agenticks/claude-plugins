@@ -242,7 +242,7 @@ _SHELL_OPT_ARG = {"-o", "-O", "+o", "+O", "--rcfile", "--init-file"}
 _OPT_ARG = {"sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-r", "-t"},
             "doas": {"-u", "-C"},
             "xargs": {"-I", "-n", "-P", "-d", "-L", "-E", "-s", "-a", "-J"},
-            "env": {"-u", "-C", "-S", "--split-string"}, "nice": {"-n"}, "timeout": {"-s", "-k"},
+            "nice": {"-n"}, "timeout": {"-s", "-k"},
             "ionice": {"-c", "-n", "-p"}, "stdbuf": {"-i", "-o", "-e"}}
 _GIT_OPT_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix"}
 _PUNCT = ";&|()<>\n"
@@ -321,20 +321,6 @@ def _note_git_env(assignment):
         PARSE_FLAGS["git_global_option"] = True
 
 
-ENV_LONG = ("--ignore-environment", "--null", "--unset", "--chdir", "--split-string",
-            "--block-signal", "--default-signal", "--ignore-signal", "--list-signal-handling",
-            "--debug", "--help", "--version")
-
-
-def env_long(name):
-    """Resolve a (possibly abbreviated, GNU getopt style) `env` long option to its full name.
-    None if it is unknown or ambiguous."""
-    if name in ENV_LONG:
-        return name
-    hits = [o for o in ENV_LONG if len(name) > 2 and o.startswith(name)]
-    return hits[0] if len(hits) == 1 else None
-
-
 def _unwrap(argv, extra, stdin_ok=None):
     """Strip env assignments and wrapper programs; return normalised argv.
     Strings that a shell or eval would run are appended to `extra`."""
@@ -354,24 +340,30 @@ def _unwrap(argv, extra, stdin_ok=None):
         if head == "command" and rest and rest[0] in ("-v", "-V"):
             break
         j = 0
-        while j < len(rest) and rest[j].startswith("-") and rest[j] != "-":
-            if head == "env":
+        if head == "env":
+            # Allowlist only, by design: env's option grammar (clusters, abbreviations, BSD and
+            # GNU extras, -S strings) is not modelled. Any other option token blocks centrally.
+            while j < len(rest):
                 a = rest[j]
-                if a == "--":
+                if a in ("-i", "--ignore-environment", "-", "-0", "--null"):
+                    j += 1
+                elif a in ("-u", "--unset") and j + 1 < len(rest):
+                    j += 2
+                elif a.startswith("--unset=") and len(a) > 8:
+                    j += 1
+                elif a == "--":
                     j += 1
                     break
-                if a.startswith("--"):
-                    full = env_long(a.split("=", 1)[0])
-                    if full is None or full == "--split-string":
-                        PARSE_FLAGS["env_split"] = True  # unknown/ambiguous option, or -S: block
-                    if full in ("--unset", "--chdir") and "=" not in a:
-                        j += 2
-                        continue
+                elif a in ("--help", "--version") and len(rest) == 1:
                     j += 1
-                    continue
-                if re.fullmatch(r"-[A-Za-z0-9]*S.*", a):
-                    PARSE_FLAGS["env_split"] = True  # -S / -SVAL / cluster with S: never parsed
-            j += 2 if rest[j] in _OPT_ARG.get(head, ()) else 1
+                elif a.startswith("-"):
+                    PARSE_FLAGS["env_split"] = True
+                    j += 1
+                else:
+                    break
+        else:
+            while j < len(rest) and rest[j].startswith("-") and rest[j] != "-":
+                j += 2 if rest[j] in _OPT_ARG.get(head, ()) else 1
         rest = rest[j:]
         if head == "timeout" and rest:
             rest = rest[1:]
@@ -579,9 +571,15 @@ def segments(cmd, gate=None):
     if PARSE_FLAGS["env_split"]:
         # Central fail-closed for every gate: an `env` option we do not parse (-S string, an
         # unknown or ambiguous long option) could hide any command from every gate.
-        block("`env -S` / `--split-string` (or an `env` long option that is unknown or "
-              "ambiguous) hands env a command line that the guardrails cannot parse, so it could "
-              "hide any command from every gate. Use plain `env VAR=x cmd ...` instead.")
+        block("This `env` command uses an option the guardrails do not model (anything but -i, "
+              "--ignore-environment, -, -0, --null, -u NAME, --unset NAME, --unset=NAME, --). "
+              "Options such as -S, -C, -a, -P, -L, -U, clusters and abbreviations can hide a "
+              "command from every gate. Use plain `env VAR=x cmd ...` instead.")
+    if not ok and re.search(r"(^|[^\w-])env($|[^\w-])", cmd):
+        # tokenizing failed, so the env allowlist never ran: fail closed
+        block("This command line could not be parsed (unbalanced quotes) and it uses `env`, "
+              "whose options the guardrails cannot check. Rewrite it as plain commands, using "
+              "`env VAR=x cmd ...` without options other than -i and -u NAME.")
     if not ok:
         if gate and regex_hits([gate], [cmd]):
             block("This command line could not be parsed safely (unbalanced quotes or "
