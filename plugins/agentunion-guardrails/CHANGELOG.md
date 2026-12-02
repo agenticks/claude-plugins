@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.4
+
+- Fix (regression in 0.1.3): `env -S 'rm -rf ~'` or `env -S 'gh pr merge 1'` was blocked only by `secret-read-gate`. The shared parser (`segments()`) now blocks, for every gate (and always-on `state-guard`), any `env` using `-S`, `-SVAL`, `--split-string[=VAL]`, or a long option that is unknown or ambiguous.
+- `env` long options are resolved like GNU getopt (unique prefixes: `--sp`, `--split`, `--unse`, `--ch`, `--ignore-e`). Any prefix of `--split-string` is blocked; `--unset`/`--chdir` and their prefixes take a value (`=` form or next word), which is skipped; `--` ends options.
+
+Tests: 614 -> 664.
+
 ## 0.1.3
 
 Simpler, fail-closed rules instead of more parsing.

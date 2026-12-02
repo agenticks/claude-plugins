@@ -43,10 +43,11 @@ def env_dump(w):
         clears, i = False, 0
         while i < len(args):
             a = args[i]
-            if a in ("-u", "-C", "--unset", "--chdir"):
+            full = _common.env_long(a.split("=", 1)[0]) if a.startswith("--") else None
+            if a in ("-u", "-C") or (full in ("--unset", "--chdir") and "=" not in a):
                 i += 2
                 continue
-            if a in ("-i", "--ignore-environment", "-"):  # clusters (-iv, -ui) never count
+            if a in ("-i", "-") or full == "--ignore-environment":  # clusters (-iv, -ui) never count
                 clears = True
             i += 1
         if clears:
@@ -99,9 +100,6 @@ def main():
     ev = read_event()
     full = bash_command(ev)
     segs = segments(full, GATE)
-    if _common.PARSE_FLAGS["env_split"]:
-        block("`env -S` / `--split-string` hands env a command string that is not parsed here, so "
-              "it can hide an environment dump. Use plain `env VAR=x cmd ...` instead.")
     for seg in segs:
         why = check(seg, full)
         if why:

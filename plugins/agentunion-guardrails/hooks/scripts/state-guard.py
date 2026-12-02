@@ -21,7 +21,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (run_hook, bash_command, block, command_mentions_protected,  # noqa: E402
                      command_removes_workdir, load_config, protected_workdirs,
-                     read_event, touches_protected_path)
+                     read_event, segments, touches_protected_path)
 
 
 def main():
@@ -39,6 +39,7 @@ def main():
                   "factory gates off. Ask the human.")
     elif tool == "Bash":
         cmd = bash_command(ev)
+        segments(cmd)  # always-on parse: blocks `env -S` and other unparsed env options centrally
         hit = command_mentions_protected(cmd, cfg)
         if not hit and command_removes_workdir(cmd, cfg):
             block("This command would delete, move or rename the factory work folder "

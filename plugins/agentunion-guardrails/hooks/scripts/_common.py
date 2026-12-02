@@ -321,6 +321,20 @@ def _note_git_env(assignment):
         PARSE_FLAGS["git_global_option"] = True
 
 
+ENV_LONG = ("--ignore-environment", "--null", "--unset", "--chdir", "--split-string",
+            "--block-signal", "--default-signal", "--ignore-signal", "--list-signal-handling",
+            "--debug", "--help", "--version")
+
+
+def env_long(name):
+    """Resolve a (possibly abbreviated, GNU getopt style) `env` long option to its full name.
+    None if it is unknown or ambiguous."""
+    if name in ENV_LONG:
+        return name
+    hits = [o for o in ENV_LONG if len(name) > 2 and o.startswith(name)]
+    return hits[0] if len(hits) == 1 else None
+
+
 def _unwrap(argv, extra, stdin_ok=None):
     """Strip env assignments and wrapper programs; return normalised argv.
     Strings that a shell or eval would run are appended to `extra`."""
@@ -341,9 +355,22 @@ def _unwrap(argv, extra, stdin_ok=None):
             break
         j = 0
         while j < len(rest) and rest[j].startswith("-") and rest[j] != "-":
-            if head == "env" and (rest[j].startswith("--split-string") or
-                                  re.fullmatch(r"-[A-Za-z0-9]*S.*", rest[j])):
-                PARSE_FLAGS["env_split"] = True  # env -S / -SVAL / --split-string[=VAL]: not parsed
+            if head == "env":
+                a = rest[j]
+                if a == "--":
+                    j += 1
+                    break
+                if a.startswith("--"):
+                    full = env_long(a.split("=", 1)[0])
+                    if full is None or full == "--split-string":
+                        PARSE_FLAGS["env_split"] = True  # unknown/ambiguous option, or -S: block
+                    if full in ("--unset", "--chdir") and "=" not in a:
+                        j += 2
+                        continue
+                    j += 1
+                    continue
+                if re.fullmatch(r"-[A-Za-z0-9]*S.*", a):
+                    PARSE_FLAGS["env_split"] = True  # -S / -SVAL / cluster with S: never parsed
             j += 2 if rest[j] in _OPT_ARG.get(head, ()) else 1
         rest = rest[j:]
         if head == "timeout" and rest:
@@ -549,6 +576,12 @@ def segments(cmd, gate=None):
     PARSE_FLAGS["git_global_option"] = False
     PARSE_FLAGS["env_split"] = False
     cmds, ok = parse_commands(cmd)
+    if PARSE_FLAGS["env_split"]:
+        # Central fail-closed for every gate: an `env` option we do not parse (-S string, an
+        # unknown or ambiguous long option) could hide any command from every gate.
+        block("`env -S` / `--split-string` (or an `env` long option that is unknown or "
+              "ambiguous) hands env a command line that the guardrails cannot parse, so it could "
+              "hide any command from every gate. Use plain `env VAR=x cmd ...` instead.")
     if not ok:
         if gate and regex_hits([gate], [cmd]):
             block("This command line could not be parsed safely (unbalanced quotes or "
