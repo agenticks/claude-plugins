@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2
+
+- Registry: the `_common.py unregister` command is gone and no block message names a way to unregister. Only the human can unregister a project, by typing `unregister project [dir]` in a prompt (`approval-recorder`) or by editing `projects.json`. `state-guard` blocks agent access to `projects.json`, the state directory, and commands that name an unregister function.
+- merge-gate: `gh extension exec|install|create|upgrade` (also `ext`, `extensions`) is blocked unless the extension name is in user-level `gh_allowed_subcommands`.
+- secret-read-gate: `env -S` / `--split-string` is exempt only when the string holds a command word; `env -S ''`, `-S 'A=1'` and `--split-string ''` are dumps. `env -i` and `env - A=1` (cleared environment) stay allowed; no form that prints the inherited environment passes.
+
+Tests: 514 -> 557.
+
 ## 0.1.1
 
 Security fixes from the round-8 review.

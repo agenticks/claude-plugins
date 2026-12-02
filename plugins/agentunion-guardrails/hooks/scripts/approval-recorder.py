@@ -8,6 +8,7 @@ create an approval. Recognised forms (one per line, case-insensitive):
     approve merge 123 456
     approve deploy staging
     approve deploy prod <sha-or-label>
+    unregister project [<dir>]     (stop guarding a project whose work folder is gone)
 
 Writes one JSON line per target, bound to the repository (git top level), to the
 user-level approvals store. Never blocks.
@@ -19,14 +20,19 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import approvals_path, load_config, read_event, repo_id, repo_slug, run_hook  # noqa: E402
+from _common import (approvals_path, load_config, read_event, repo_id, repo_slug,  # noqa: E402
+                     run_hook, unregister_project)
 
+UNREG = re.compile(r"^\s*unregister\s+project(?:\s+(\S.*?))?\s*$", re.I | re.M)
 PAT = re.compile(r"^\s*approve\s+(merge|deploy)\s+(.+?)\s*$", re.I | re.M)
 
 
 def main():
     ev = read_event()
     prompt = ev.get("prompt", "") or ""
+    for m in UNREG.finditer(prompt):  # the human stops guarding a project that lost its folder
+        gone = unregister_project(m.group(1) or ev.get("cwd") or os.getcwd())
+        print("Project unregistered by the human." if gone else "No registered project matched.")
     hits = PAT.findall(prompt)
     if not hits:
         sys.exit(0)

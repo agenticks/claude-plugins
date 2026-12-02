@@ -242,7 +242,7 @@ _SHELL_OPT_ARG = {"-o", "-O", "+o", "+O", "--rcfile", "--init-file"}
 _OPT_ARG = {"sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-r", "-t"},
             "doas": {"-u", "-C"},
             "xargs": {"-I", "-n", "-P", "-d", "-L", "-E", "-s", "-a", "-J"},
-            "env": {"-u", "-C", "-S"}, "nice": {"-n"}, "timeout": {"-s", "-k"},
+            "env": {"-u", "-C", "-S", "--split-string"}, "nice": {"-n"}, "timeout": {"-s", "-k"},
             "ionice": {"-c", "-n", "-p"}, "stdbuf": {"-i", "-o", "-e"}}
 _GIT_OPT_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix"}
 _PUNCT = ";&|()<>\n"
@@ -341,7 +341,7 @@ def _unwrap(argv, extra, stdin_ok=None):
             break
         j = 0
         while j < len(rest) and rest[j].startswith("-") and rest[j] != "-":
-            if head == "env" and rest[j] == "-S" and j + 1 < len(rest):
+            if head == "env" and rest[j] in ("-S", "--split-string") and j + 1 < len(rest):
                 extra.append(rest[j + 1])
             j += 2 if rest[j] in _OPT_ARG.get(head, ()) else 1
         rest = rest[j:]
@@ -629,7 +629,7 @@ def find_approval(cfg, action, target, slug=None):
 # Paths only the human (or the UserPromptSubmit recorder) may write. Detected by
 # spelling in the command text, which stops accidents and naive attempts, not an
 # agent that builds the path at run time (see README, Threat model).
-_PROTECTED_NAMES = ("approvals.jsonl", "agentunion-guardrails.json", "FACTORY_GUARDRAILS_CONFIG",
+_PROTECTED_NAMES = ("approvals.jsonl", "projects.json", "unregister_project", "agentunion-guardrails.json", "FACTORY_GUARDRAILS_CONFIG",
                     "AGENTUNION_GUARDRAILS_CONFIG_DIR", "AGENTUNION_GUARDRAILS_STATE_DIR")
 
 
@@ -641,7 +641,7 @@ def protected_dirs(cfg=None):
 def touches_protected_path(path, cfg=None):
     fp = os.path.realpath(os.path.expanduser(path or ""))
     base = os.path.basename(fp)
-    if base in ("approvals.jsonl", "agentunion-guardrails.json"):
+    if base in ("approvals.jsonl", "projects.json", "agentunion-guardrails.json"):
         return True
     if fp.endswith(os.sep + os.path.join(".factory", "guardrails.json")):
         return True
@@ -660,6 +660,8 @@ def command_mentions_protected(cmd, cfg=None):
         if any(d in text for d in protected_dirs(cfg)):
             return True
         if cfg and approvals_path(cfg) in text:
+            return True
+        if "unregister" in text and re.search(r"_common|agentunion|guardrails", text):
             return True
         if "agentunion-guardrails" in text and re.search(r"\.local|\.config|XDG_|/state\b|\bstate/", text):
             return True
@@ -817,10 +819,20 @@ def missing_note():
     if not MISSING:
         return ""
     return (f" NOTE: the work folder of registered project {', '.join(MISSING)} is missing, so the "
-            "factory gates stay ON (fail closed). Only the human should change this: recreate the "
-            "folder (`mkdir <project>/.factory`), or stop guarding the project with "
-            f"`python3 {os.path.abspath(__file__)} unregister <project>` "
-            f"(or delete its entry from {registry_path()}).")
+            "factory gates stay ON (fail closed). Do not try to restore, recreate or work "
+            "around it. Tell the human; only the human can change this.")
+
+
+def unregister_project(path):
+    """Forget a project (human-only: called from approval-recorder on a prompt the human typed).
+    Removes the exact project, or the registered ancestor of `path`. -> the removed path or None."""
+    real = os.path.realpath(os.path.expanduser(path))
+    reg = _registry()
+    for cand in [real] + [r for r in reg["projects"] if real.startswith(r.rstrip(os.sep) + os.sep)]:
+        if reg["projects"].pop(cand, None) is not None:
+            _save_registry(reg)
+            return cand
+    return None
 
 
 def _skip_reason(name):
@@ -843,24 +855,8 @@ def _skip_reason(name):
     return ""
 
 
-def _cli(argv):
-    if len(argv) >= 2 and argv[0] == "unregister":
-        reg = _registry()
-        gone = reg["projects"].pop(os.path.realpath(os.path.expanduser(argv[1])), None)
-        _save_registry(reg)
-        print("unregistered" if gone is not None else "not registered")
-        return 0
-    if argv[:1] == ["list"]:
-        print("\n".join(registered_projects()))
-        return 0
-    sys.stderr.write("usage: _common.py unregister <project-dir> | list\n")
-    return 2
-
-
 # Runs when a hook script imports this module: allow silently if the hook is
 # switched off or needs a work folder the project does not have.
-if __name__ == "__main__":
-    sys.exit(_cli(sys.argv[1:]))
 if _hook_name() in FACTORY_HOOKS | ALWAYS_ON:
     if _skip_reason(_hook_name()):
         sys.stdin.read()

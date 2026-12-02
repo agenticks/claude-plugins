@@ -211,7 +211,7 @@ def gh_path(w):
             first = i
         path.append(x)
         # only `pr` and `alias` have a sub-subcommand we care about; others stop at one word
-        if path[0] not in ("pr", "alias"):
+        if path[0] not in ("pr", "alias", "extension", "extensions", "ext"):
             break
         i += 1
     return path, first, unknown
@@ -228,6 +228,16 @@ def merges(seg, allowed=()):
         return None
     if path[0] == "alias" and len(path) > 1 and path[1] in ("set", "import"):
         return [(None, ALIAS)]  # an alias can hide `pr merge`; only the human defines aliases
+    if path[0] in ("extensions", "ext"):  # cobra aliases of `extension`
+        path[0] = "extension"
+    if path[0] == "extension" and len(path) > 1 and path[1] in ("exec", "install", "create", "upgrade"):
+        # runs (or fetches and later runs) arbitrary code under a built-in command
+        rest = w[first + 1:]
+        after = rest[rest.index(path[1]) + 1:] if path[1] in rest else []
+        name = next((a for a in after if not a.startswith("-")), "")
+        base = name.rstrip("/").rsplit("/", 1)[-1]
+        if not name or not ({name, base, base.removeprefix("gh-")} & set(allowed)):
+            return [(None, ALIAS)]
     if path[0] not in GH_BUILTIN and path[0] not in allowed:
         return [(None, ALIAS)]  # alias or extension: cannot be inspected
     is_api = path[0] == "api"

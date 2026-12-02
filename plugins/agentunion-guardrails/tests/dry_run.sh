@@ -740,21 +740,24 @@ if [ $? = 0 ]; then pass=$((pass+1)); echo "ok   project registered in the user-
 else fail=$((fail+1)); echo "FAIL project not registered in $T/state/projects.json"; fi
 rm -rf .factory
 expect 2 test-evidence-gate "r8 registered, folder removed: still gated" "$(bash_ev 'git commit -m x')"
-echo "$(bash_ev 'git commit -m x')" | python3 "$HOOKS/test-evidence-gate.py" 2>&1 >/dev/null | grep -q "unregister"
-if [ $? = 0 ]; then pass=$((pass+1)); echo "ok   message says how to re-enable or unregister"
-else fail=$((fail+1)); echo "FAIL missing-folder message lacks unregister instructions"; fi
+echo "$(bash_ev 'git commit -m x')" | python3 "$HOOKS/test-evidence-gate.py" 2>&1 >/dev/null | grep -qiE "unregister|_common|projects\.json|mkdir"
+if [ $? != 0 ]; then pass=$((pass+1)); echo "ok   missing-folder message does not tell the model how to disable the gate"
+else fail=$((fail+1)); echo "FAIL missing-folder message leaks how to unregister/recreate"; fi
+echo "$(bash_ev 'git commit -m x')" | python3 "$HOOKS/test-evidence-gate.py" 2>&1 >/dev/null | grep -q "only the human"
+if [ $? = 0 ]; then pass=$((pass+1)); echo "ok   missing-folder message says only the human can change it"
+else fail=$((fail+1)); echo "FAIL missing-folder message"; fi
 expect 2 scope-gate "r8 registered, folder removed: pr create gated" "$(bash_ev 'gh pr create --title x --body y')"
 expect 0 test-evidence-gate "r8 registered, folder removed: non-commit ok" "$(bash_ev 'git status')"
 cd sub
 expect 2 test-evidence-gate "r8 cd into subdir of registered project" "$(bash_ev 'git commit -m x')"
 cd ..
-python3 "$HOOKS/_common.py" unregister "$T/regproj" >/dev/null
+prompt_ev "unregister project $T/regproj" | python3 "$HOOKS/approval-recorder.py" >/dev/null
 expect 0 test-evidence-gate "r8 unregistered, no folder: gates off" "$(bash_ev 'git commit -m x')"
 mkdir .factory
 expect 2 test-evidence-gate "r8 re-registered when folder returns" "$(bash_ev 'git commit -m x')"
 cd sub
 expect 2 test-evidence-gate "r8 subdir of registered project, folder present" "$(bash_ev 'git commit -m x')"
-cd ..; rm -rf .factory; python3 "$HOOKS/_common.py" unregister "$T/regproj" >/dev/null
+cd ..; rm -rf .factory; prompt_ev "unregister project $T/regproj" | python3 "$HOOKS/approval-recorder.py" >/dev/null
 expect 0 test-evidence-gate "r8 never-registered project without folder" "$(cd "$T/bare" && bash_ev 'git commit -m x')"
 expect 2 state-guard "r8 agent edits the registry via bash"    "$(bash_ev "echo '{}' > $T/state/projects.json")"
 expect 2 state-guard "r8 agent writes the registry"            "$(write_ev "$T/state/projects.json")"
@@ -858,6 +861,59 @@ expect 0 $SR "r8 compgen -W words"                         "$(bash_ev 'compgen -
 expect 0 $SR "r8 set -euo pipefail"                        "$(bash_ev 'set -euo pipefail; ls')"
 expect 0 $SR "r8 set -o posix"                             "$(bash_ev 'set -o posix')"
 expect 0 $SR "r8 set -- args"                              "$(bash_ev 'set -- a b c')"
+# --- v0.1.2 (security review of 0.1.1)
+cd "$T/regproj" && mkdir -p .factory/t && cfg "true" "[]"
+expect 2 test-evidence-gate "r9 re-register" "$(bash_ev 'git commit -m x')"
+expect 2 state-guard "r9 agent runs _common.py unregister"       "$(bash_ev "python3 $HOOKS/_common.py unregister $T/regproj")"
+expect 2 state-guard "r9 agent imports unregister_project"       "$(bash_ev "python3 -c 'import _common; _common.unregister_project(\"x\")'")"
+expect 2 state-guard "r9 Bash names projects.json"               "$(bash_ev "sed -i s/x/y/ $T/state/projects.json")"
+expect 2 state-guard "r9 Bash rm in state dir"                   "$(bash_ev "rm -f $T/state/projects.json")"
+expect 2 state-guard "r9 Bash anything in state dir"             "$(bash_ev "ls $T/state/")"
+expect 2 state-guard "r9 Edit projects.json"                     "$(write_ev "$T/state/projects.json")"
+expect 2 state-guard "r9 Write elsewhere named projects.json"    "$(write_ev "/tmp/x/projects.json")"
+expect 2 state-guard "r9 default-location projects.json"         "$(bash_ev 'cat ~/.local/state/agentunion-guardrails/projects.json')"
+expect 0 state-guard "r9 unrelated unregister word"              "$(bash_ev 'npm run unregister-service')"
+grep -q "$(python3 -c 'import os;print(os.path.realpath("."))')" "$T/state/projects.json"
+if [ $? = 0 ]; then pass=$((pass+1)); echo "ok   registry intact after agent attempts"; else fail=$((fail+1)); echo "FAIL registry changed"; fi
+rm -rf .factory
+expect 2 test-evidence-gate "r9 folder gone, still gated" "$(bash_ev 'git commit -m x')"
+echo "unregister project" | python3 -c 'import json,sys;print(json.dumps({"prompt":sys.stdin.read(),"session_id":"t"}))' | python3 "$HOOKS/approval-recorder.py" | grep -q "unregistered by the human"
+if [ $? = 0 ]; then pass=$((pass+1)); echo "ok   human prompt unregisters cwd project"; else fail=$((fail+1)); echo "FAIL human unregister (cwd)"; fi
+expect 0 test-evidence-gate "r9 after human unregister: gates off" "$(bash_ev 'git commit -m x')"
+expect 0 approval-recorder "r9 unrelated prompt does not unregister" "$(prompt_ev 'please do not unregister project things')"
+# gh extension
+mkdir -p .factory/t
+expect 2 $M "r9 gh extension exec"                         "$(bash_ev 'gh extension exec dash')"
+expect 2 $M "r9 gh ext exec"                               "$(bash_ev 'gh ext exec dash')"
+expect 2 $M "r9 gh extensions exec"                        "$(bash_ev 'gh extensions exec dash')"
+expect 2 $M "r9 gh extension install"                      "$(bash_ev 'gh extension install owner/gh-evil')"
+expect 2 $M "r9 gh extension create"                       "$(bash_ev 'gh extension create my-ext')"
+expect 2 $M "r9 gh ext create"                             "$(bash_ev 'gh ext create my-ext')"
+expect 2 $M "r9 gh extension upgrade --all"                "$(bash_ev 'gh extension upgrade --all')"
+expect 2 $M "r9 gh extension exec after flag"              "$(bash_ev 'gh extension --help exec x')"
+expect 0 $M "r9 gh extension list"                         "$(bash_ev 'gh extension list')"
+expect 0 $M "r9 gh ext search"                             "$(bash_ev 'gh ext search foo')"
+cfgset gh_allowed_subcommands '["dash"]'
+expect 0 $M "r9 extension exec allowed by user config"     "$(bash_ev 'gh extension exec dash')"
+expect 0 $M "r9 extension install owner/gh-dash allowed"   "$(bash_ev 'gh extension install owner/gh-dash')"
+expect 2 $M "r9 other extension still blocked"             "$(bash_ev 'gh extension exec evil')"
+cfg "true" "[]"
+# env -S / - / -i audit
+expect 2 $SR "r9 env -S ''"                                "$(bash_ev "env -S ''")"
+expect 2 $SR "r9 env -S 'A=1'"                             "$(bash_ev "env -S 'A=1'")"
+expect 2 $SR "r9 env --split-string='A=1'"                 "$(bash_ev "env --split-string='A=1'")"
+expect 2 $SR "r9 env --split-string ''"                    "$(bash_ev "env --split-string ''")"
+expect 2 $SR "r9 env -SA=1"                                "$(bash_ev "env -SA=1")"
+expect 2 $SR "r9 env -S '-u X'"                            "$(bash_ev "env -S '-u X'")"
+expect 2 $SR "r9 env -S"                                   "$(bash_ev "env -S")"
+expect 0 $SR "r9 env -S 'A=1 ls'"                          "$(bash_ev "env -S 'A=1 ls'")"
+expect 0 $SR "r9 env -S 'ls -la'"                          "$(bash_ev "env -S 'ls -la'")"
+expect 2 $SR "r9 env -S 'printenv -0' (inner dump)"        "$(bash_ev "env -S 'printenv -0'")"
+expect 0 $SR "r9 env - A=1 (clears env)"                   "$(bash_ev 'env - A=1')"
+expect 0 $SR "r9 env -i A=1"                               "$(bash_ev 'env -i A=1')"
+expect 2 $SR "r9 env -u A B=1 (inherited env printed)"     "$(bash_ev 'env -u A B=1')"
+expect 2 $SR "r9 env -C /tmp (inherited env printed)"      "$(bash_ev 'env -C /tmp')"
+
 cfg "true" "[]"
 cd "$T/bare"
 

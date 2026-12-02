@@ -8,6 +8,7 @@ in the sessions this factory was built from.
 """
 import os
 import re
+import shlex
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -26,16 +27,47 @@ def _names(args):
     return [a for a in args if not a.startswith("-") or a == "-"]
 
 
+def _has_command(split):
+    """Does an `env -S` string hold a command word once options and VAR=x are removed?"""
+    try:
+        toks = shlex.split(split)
+    except ValueError:
+        return True  # cannot tell: let the segment parser look at it (it is parsed on its own)
+    i = 0
+    while i < len(toks) and (toks[i].startswith("-") or re.match(r"[A-Za-z_]\w*=", toks[i])):
+        i += 2 if toks[i] in ("-u", "-C") else 1
+    return i < len(toks)
+
+
 def env_dump(w):
     """Reason string if the command prints the whole environment (or all variables), else None.
     A wrapped `env VAR=x cmd` never reaches here: parse_commands strips `env` and runs the
     check on `cmd`. What is left as `env` has no command to run, so it prints."""
     prog, args = w[0], w[1:]
     if prog == "env":
-        if any(a in ("-i", "--ignore-environment", "-", "-S", "--split-string", "--help",
-                     "--version") or a.startswith("--split-string=") or
-               (a.startswith("-S") and len(a) > 2) for a in args):
-            return None  # empty environment, a command string checked on its own, or help
+        # Here `env` had no command of its own (a wrapped `env VAR=x cmd` is stripped before the
+        # check). Without a command it prints its environment: the inherited one, unless -i/-
+        # clears it first. -S/--split-string hands env a command string: only a string that
+        # holds a command word (after assignments and options) is a command; `-S ''` or
+        # `-S 'A=1'` still prints.
+        clears = any(a in ("-i", "--ignore-environment", "-") or
+                     (re.fullmatch(r"-[A-Za-z]+", a) and "i" in a and not a.startswith("-S"))
+                     for a in args)
+        if any(a in ("--help", "--version") for a in args):
+            return None
+        for i, a in enumerate(args):
+            if a in ("-S", "--split-string") or a.startswith("--split-string=") or \
+                    (a.startswith("-S") and len(a) > 2):
+                if a.startswith("--split-string="):
+                    val = a.split("=", 1)[1]
+                elif a in ("-S", "--split-string"):
+                    val = args[i + 1] if i + 1 < len(args) else ""
+                else:
+                    val = a[2:]
+                if _has_command(val):
+                    return None
+        if clears:
+            return None
         return "`env` without a command prints every variable, secrets included."
     if prog == "printenv":
         if _names(args) or any(a in ("--help", "--version") for a in args):
