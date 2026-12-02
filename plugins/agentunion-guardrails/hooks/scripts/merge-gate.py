@@ -217,6 +217,59 @@ def gh_path(w):
     return path, first, unknown
 
 
+# `gh extension` subcommands that only read. Everything else runs or fetches code and needs an
+# exact entry in user-level `gh_allowed_subcommands`, spelled `owner/gh-name`.
+_EXT_READONLY = {"list", "ls", "search", "browse"}
+_EXT_ENTRY = re.compile(r"[\w.-]+/gh-[\w.-]+")
+# flags of each subcommand: (takes a value, boolean)
+_EXT_FLAGS = {"install": ({"--pin"}, {"--force"}), "upgrade": (set(), {"--force", "--dry-run"}),
+              "create": ({"--precompiled"}, set()), "remove": (set(), set()), "exec": (set(), set())}
+
+
+def _entries(allowed):
+    return [a for a in allowed if isinstance(a, str) and _EXT_ENTRY.fullmatch(a)]
+
+
+def ext_names(allowed):
+    """Top-level command names of the allowlisted extensions: owner/gh-dash -> dash."""
+    return {e.rsplit("/", 1)[1].removeprefix("gh-") for e in _entries(allowed)}
+
+
+def ext_allowed(sub, rest, allowed):
+    """May `gh extension <sub> <rest...>` run? Only with exactly one non-flag argument that is an
+    allowlisted owner/gh-name (install/create) or its installed name (exec/upgrade/remove).
+    Unknown flags, a second argument, `--`, local paths and `upgrade --all`: blocked."""
+    if sub not in _EXT_FLAGS:
+        return False
+    valued, bools = _EXT_FLAGS[sub]
+    entries = _entries(allowed)
+    args = rest[rest.index(sub) + 1:] if sub in rest else None
+    if args is None:
+        return False
+    pos, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if sub == "exec" and pos:
+            break  # the rest belongs to the extension itself
+        if a in valued:
+            if i + 1 >= len(args):
+                return False
+            i += 2
+            continue
+        if a.split("=", 1)[0] in valued and "=" in a or a in bools:
+            i += 1
+            continue
+        if a.startswith("-"):
+            return False
+        pos.append(a)
+        i += 1
+    if len(pos) != 1:
+        return False
+    if sub in ("install", "create"):
+        return pos[0] in entries
+    return pos[0] in {n for e in entries for n in (e, e.rsplit("/", 1)[1], ext_names([e]).pop())}
+
+
 def merges(seg, allowed=()):
     """-> None if `seg` is no merge, else [(owner/repo or None for this checkout, PR number)].
     PR number starting with '<' can never be approved."""
@@ -230,15 +283,10 @@ def merges(seg, allowed=()):
         return [(None, ALIAS)]  # an alias can hide `pr merge`; only the human defines aliases
     if path[0] in ("extensions", "ext"):  # cobra aliases of `extension`
         path[0] = "extension"
-    if path[0] == "extension" and len(path) > 1 and path[1] in ("exec", "install", "create", "upgrade"):
-        # runs (or fetches and later runs) arbitrary code under a built-in command
-        rest = w[first + 1:]
-        after = rest[rest.index(path[1]) + 1:] if path[1] in rest else []
-        name = next((a for a in after if not a.startswith("-")), "")
-        base = name.rstrip("/").rsplit("/", 1)[-1]
-        if not name or not ({name, base, base.removeprefix("gh-")} & set(allowed)):
+    if path[0] == "extension" and len(path) > 1:
+        if path[1] not in _EXT_READONLY and not ext_allowed(path[1], w[first + 1:], allowed):
             return [(None, ALIAS)]
-    if path[0] not in GH_BUILTIN and path[0] not in allowed:
+    if path[0] not in GH_BUILTIN and path[0] not in ext_names(allowed):
         return [(None, ALIAS)]  # alias or extension: cannot be inspected
     is_api = path[0] == "api"
     is_merge = path[0] == "pr" and (path[1:2] == ["merge"] or (

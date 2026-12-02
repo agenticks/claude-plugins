@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.3
+
+Simpler, fail-closed rules instead of more parsing.
+
+- secret-read-gate: any `env` using `-S`, `-SVAL`, `--split-string[=VAL]` (also inside a cluster such as `-iS`, or before a command) is blocked; use `env VAR=x cmd`. `env` with no command counts as clearing the environment only with a lone `-i`, `--ignore-environment` or `-`; the values of `-u`/`-C` are skipped, and combined clusters (`-iv`, `-ui`, `-Ci`) never count, so those print the environment and are blocked. The `env -S` command string is no longer parsed.
+- merge-gate: extension allowlist entries in `gh_allowed_subcommands` must be `owner/gh-name`; plain names are ignored. `gh extension install|create` needs exactly one argument equal to an entry, and `exec|upgrade|remove` the installed name derived from an entry. Only `--pin V`, `--force`, `--dry-run`, `--precompiled V` are understood; an unknown flag, `--`, a second argument, a local path, a URL, `upgrade --all` or a missing flag value blocks. `list`, `search`, `browse` still pass. `gh <name>` runs only built-ins and names derived from entries.
+
+Tests: 557 -> 614.
+
 ## 0.1.2
 
 - Registry: the `_common.py unregister` command is gone and no block message names a way to unregister. Only the human can unregister a project, by typing `unregister project [dir]` in a prompt (`approval-recorder`) or by editing `projects.json`. `state-guard` blocks agent access to `projects.json`, the state directory, and commands that name an unregister function.

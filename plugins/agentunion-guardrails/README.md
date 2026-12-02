@@ -73,7 +73,7 @@ User-level keys:
 - `disabled_hooks`, `enable_factory_hooks`, `block_git_stash`.
 - `disk_min_free_gb` (5), `disk_heavy_patterns`, `browser_forbidden` (for example `["headless"]`), `browser_ps_command`.
 - `approvals_file` (default `~/.local/state/agentunion-guardrails/approvals.jsonl`; override the directory with `AGENTUNION_GUARDRAILS_STATE_DIR`), `approval_ttl_hours` (4), `test_command`, `run_state_command`, `deploy_patterns`, `deploy_preapproved`, `ci_branch_allow_prefixes`, `work_dir`.
-- `gh_allowed_subcommands`: names of gh extensions or aliases you trust; `merge-gate` blocks every `gh` subcommand that is not a built-in one, because an alias can hide `gh pr merge`.
+- `gh_allowed_subcommands`: extensions you trust, each written `owner/gh-name`. `merge-gate` blocks every `gh` subcommand that is not built in (an alias can hide `gh pr merge`) and `gh extension install|create|upgrade|remove|exec` unless its single argument is an entry (or the name derived from one).
 - `deploy_targets`: maps a remote, app or context token to an environment, for example `{"heroku-prod": "prod", "*-staging": "staging"}` (fnmatch patterns). A deploy whose command matches no entry has target `unknown` and always needs `approve deploy unknown`; `unknown` cannot be pre-approved.
 
 ## Security: where commands may come from
@@ -124,7 +124,7 @@ or add `{"disabled_hooks": ["disk-gate"]}` to one of the config files above. To 
 bash tests/dry_run.sh
 ```
 
-Builds a temporary git repo, approvals file and config; touches nothing else. 557 cases: the 70 original factory cases, no-`.factory/` behaviour, disabling by variable and config, defaults, hostile-repo checks (a project-level `run_state_command` must not run: a marker file must not appear), tighten-only project config, relative-command rejection, parser bypasses (wrappers, `-c`, substitution, newline, `&`, unbalanced quotes), state protection, repository-bound approvals and deploy-target mapping, bad config values, fail-closed errors, stdin into shells, repository/GraphQL merge routes, ambiguous deploy targets, and the round-4 to round-7 hardening (explicit repo on every merge, `-R` parsing, non-inline GraphQL, unmodelled deploy target selectors, git global options), and the 0.1.1 fixes (gh flags before the subcommand, gh aliases and extensions, work-folder removal and the project registry, literal project patterns and the regex time budget, `rm -r` expansion, environment dumps).
+Builds a temporary git repo, approvals file and config; touches nothing else. 614 cases: the 70 original factory cases, no-`.factory/` behaviour, disabling by variable and config, defaults, hostile-repo checks (a project-level `run_state_command` must not run: a marker file must not appear), tighten-only project config, relative-command rejection, parser bypasses (wrappers, `-c`, substitution, newline, `&`, unbalanced quotes), state protection, repository-bound approvals and deploy-target mapping, bad config values, fail-closed errors, stdin into shells, repository/GraphQL merge routes, ambiguous deploy targets, and the round-4 to round-7 hardening (explicit repo on every merge, `-R` parsing, non-inline GraphQL, unmodelled deploy target selectors, git global options), and the 0.1.1 fixes (gh flags before the subcommand, gh aliases and extensions, work-folder removal and the project registry, literal project patterns and the regex time budget, `rm -r` expansion, environment dumps).
 
 ## Related projects
 

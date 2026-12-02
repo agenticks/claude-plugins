@@ -312,7 +312,7 @@ def _subshells(text):
 
 # Set while parsing: lets a gate ask "did a git global option precede a subcommand?" after
 # calling segments(). Reset at the start of every segments() call.
-PARSE_FLAGS = {"git_global_option": False}
+PARSE_FLAGS = {"git_global_option": False, "env_split": False}
 
 
 def _note_git_env(assignment):
@@ -341,8 +341,9 @@ def _unwrap(argv, extra, stdin_ok=None):
             break
         j = 0
         while j < len(rest) and rest[j].startswith("-") and rest[j] != "-":
-            if head == "env" and rest[j] in ("-S", "--split-string") and j + 1 < len(rest):
-                extra.append(rest[j + 1])
+            if head == "env" and (rest[j].startswith("--split-string") or
+                                  re.fullmatch(r"-[A-Za-z0-9]*S.*", rest[j])):
+                PARSE_FLAGS["env_split"] = True  # env -S / -SVAL / --split-string[=VAL]: not parsed
             j += 2 if rest[j] in _OPT_ARG.get(head, ()) else 1
         rest = rest[j:]
         if head == "timeout" and rest:
@@ -546,6 +547,7 @@ def segments(cmd, gate=None):
     If the line cannot be parsed and mentions something `gate` (a regex) looks for,
     block: a gate must not be bypassed by a quoting trick."""
     PARSE_FLAGS["git_global_option"] = False
+    PARSE_FLAGS["env_split"] = False
     cmds, ok = parse_commands(cmd)
     if not ok:
         if gate and regex_hits([gate], [cmd]):
