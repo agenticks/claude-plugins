@@ -16,7 +16,8 @@ import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import run_hook, bash_command, block, load_config, read_event, segments  # noqa: E402
+from _common import (run_hook, bash_command, block, load_config, read_event,  # noqa: E402
+                     regex_hits, segments)
 
 HEAVY = [
     r"^(\S*/)?cargo\s+(build|test|check|clippy|run|bench|install)\b",
@@ -38,7 +39,14 @@ def main():
     ev = read_event()
     cfg = load_config()
     pats = cfg.get("disk_heavy_patterns") or HEAVY
-    heavy = [s for s in segments(bash_command(ev), r"cargo|npm|pnpm|yarn|docker|chrom|brave|msedge|firefox") if any(re.search(p, s, re.I) for p in pats)]
+    segs = segments(bash_command(ev), r"cargo|npm|pnpm|yarn|docker|chrom|brave|msedge|firefox")
+    compiled = []
+    for p in pats:
+        try:
+            compiled.append(re.compile(p, re.I))
+        except (re.error, TypeError):
+            continue
+    heavy = [segs[i] for i in sorted(regex_hits(compiled, segs))]
     if not heavy:
         sys.exit(0)
     floor = float(cfg.get("disk_min_free_gb", 5))

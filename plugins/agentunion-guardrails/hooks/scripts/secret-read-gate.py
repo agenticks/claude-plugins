@@ -15,20 +15,55 @@ from _common import run_hook, bash_command, block, read_event, segments, words  
 
 SECRET_FILES = re.compile(r"(^|/)(\.env(\.[\w-]+)?|\.netrc|\.npmrc|\.pypirc|credentials(\.json)?|"
                           r"id_rsa|id_ed25519|\.git-credentials)$")
-GATE = (r"\b(env|printenv|export|set|heroku|kubectl|cat|less|more|head|tail|grep|rg|awk|sed)\b"
+GATE = (r"\b(env|printenv|export|declare|typeset|compgen|set|heroku|kubectl|cat|less|more|head|tail|grep|rg|awk|sed)\b"
         r"|config-vars|\.env|netrc|npmrc|pypirc|credentials|id_rsa|id_ed25519")
 READERS = {"cat", "less", "more", "head", "tail", "bat", "strings", "xxd", "od", "grep", "rg",
            "awk", "sed"}
+
+
+def _names(args):
+    """Arguments that are not options (variable names / assignments / commands)."""
+    return [a for a in args if not a.startswith("-") or a == "-"]
+
+
+def env_dump(w):
+    """Reason string if the command prints the whole environment (or all variables), else None.
+    A wrapped `env VAR=x cmd` never reaches here: parse_commands strips `env` and runs the
+    check on `cmd`. What is left as `env` has no command to run, so it prints."""
+    prog, args = w[0], w[1:]
+    if prog == "env":
+        if any(a in ("-i", "--ignore-environment", "-", "-S", "--split-string", "--help",
+                     "--version") or a.startswith("--split-string=") or
+               (a.startswith("-S") and len(a) > 2) for a in args):
+            return None  # empty environment, a command string checked on its own, or help
+        return "`env` without a command prints every variable, secrets included."
+    if prog == "printenv":
+        if _names(args) or any(a in ("--help", "--version") for a in args):
+            return None  # printenv NAME ...
+        return "`printenv` without variable names prints every variable, secrets included."
+    if prog in ("export", "declare", "typeset"):
+        if not _names(args):
+            return (f"`{prog}` with no variable names (`{prog} -p`, `-x`, `-px`, ...) prints every "
+                    "variable, secrets included. Name the variable: `declare -p NAME`.")
+        return None
+    if prog == "compgen":
+        letters = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
+        kinds = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "-A"]
+        if re.search(r"[ve]", letters.replace("A", "")) or {"variable", "export", "setopt"} & set(kinds):
+            return "`compgen -v/-e/-A variable` lists every variable name in the environment."
+        return None
+    if prog == "set" and not args:
+        return "`set` with no arguments prints every variable, secrets included."
+    return None
 
 
 def check(seg, full):
     w = words(seg)
     if not w:
         return None
-    if w[0] in ("env", "printenv", "export", "set") and len(w) == 1:
-        return f"`{w[0]}` with no arguments prints every variable, secrets included."
-    if w[0] == "printenv" and len(w) > 1:
-        return None
+    why = env_dump(w)
+    if why:
+        return why
     if w[0] == "heroku" and len(w) > 1 and w[1] in ("config", "config:get"):
         if w[1] == "config":
             return "`heroku config` dumps every var. Use `heroku config:get KEY1 KEY2`."

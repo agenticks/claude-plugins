@@ -176,16 +176,67 @@ def api_check(w, repo, seg):
     return [(repo, NOT_INLINE)]
 
 
-def merges(seg):
+# gh top-level commands (gh 2.x). Anything else is a user alias or an extension: it can run
+# `pr merge` (or anything) and cannot be inspected, so it is blocked. User-level config
+# `gh_allowed_subcommands` lists extra names the human trusts (a project cannot add any).
+GH_BUILTIN = {"agent-task", "alias", "api", "attestation", "auth", "browse", "cache", "codespace",
+              "completion", "config", "copilot", "extension", "gist", "gpg-key", "help", "issue",
+              "label", "licenses", "org", "pr", "preview", "project", "release", "repo", "ruleset",
+              "run", "search", "secret", "skill", "ssh-key", "status", "variable", "workflow"}
+ALIAS = "<gh-alias>"
+# Flags gh accepts before the sub-subcommand: the persistent `-R/--repo` (and `--hostname`) take a
+# value; -h/--help/--version are booleans. Cobra strips flags wherever they appear.
+_GH_VALUE_FLAGS = {"-R", "--repo", "--hostname"}
+_GH_BOOL_FLAGS = {"-h", "--help", "--version"}
+
+
+def gh_path(w):
+    """Walk `gh` arguments like cobra's flag stripping: -> (command path words, index of the first
+    path word in `w`, unknown_flag_before_path_complete)."""
+    path, first, unknown, i, n = [], None, False, 1, len(w)
+    while i < n and len(path) < 2:
+        x = w[i]
+        if x == "--":
+            break
+        if x.startswith("-") and x != "-":
+            name = x.split("=", 1)[0] if x.startswith("--") else x[:2]
+            if name in _GH_VALUE_FLAGS:
+                i += 1 if ("=" in x or (len(x) > 2 and not x.startswith("--"))) else 2
+                continue
+            if x not in _GH_BOOL_FLAGS:
+                unknown = True
+            i += 1
+            continue
+        if first is None:
+            first = i
+        path.append(x)
+        # only `pr` and `alias` have a sub-subcommand we care about; others stop at one word
+        if path[0] not in ("pr", "alias"):
+            break
+        i += 1
+    return path, first, unknown
+
+
+def merges(seg, allowed=()):
     """-> None if `seg` is no merge, else [(owner/repo or None for this checkout, PR number)].
     PR number starting with '<' can never be approved."""
     w = words(seg)
     if not w or w[0] != "gh":
         return None
-    is_api = len(w) >= 2 and w[1] == "api"
-    is_merge = len(w) >= 3 and w[1] == "pr" and w[2] == "merge"
+    path, first, unknown = gh_path(w)
+    if not path:
+        return None
+    if path[0] == "alias" and len(path) > 1 and path[1] in ("set", "import"):
+        return [(None, ALIAS)]  # an alias can hide `pr merge`; only the human defines aliases
+    if path[0] not in GH_BUILTIN and path[0] not in allowed:
+        return [(None, ALIAS)]  # alias or extension: cannot be inspected
+    is_api = path[0] == "api"
+    is_merge = path[0] == "pr" and (path[1:2] == ["merge"] or (
+        unknown and "merge" in w[first + 1:]))  # unknown flag before the subcommand: fail closed
     if not (is_api or is_merge):
         return None
+    if is_api:  # normalise: gh api <rest>, with any leading -R/--repo flags kept
+        w = ["gh", "api"] + w[1:first] + w[first + 1:]
     repos, pos, bad = _scan(w, is_merge)
     norm = [_norm_repo(r) for r in repos]
     if bad or None in norm:
@@ -198,7 +249,7 @@ def merges(seg):
     if is_api:
         return api_check(w, repo, seg)
     out = []
-    for x in pos[2:]:
+    for x in [p for p in pos if p not in ("pr", "merge")]:
         u = re.search(r"github\.com/([^/]+)/([^/]+)/pull/(\d+)", x)
         if u:
             out.append((f"{u.group(1)}/{u.group(2)}".lower(), u.group(3)))
@@ -212,10 +263,17 @@ def main():
     cfg = load_config()
     cmd = bash_command(ev)
     for seg in segments(cmd, GATE):
-        found = merges(seg)
+        found = merges(seg, cfg.get("gh_allowed_subcommands") or [])
         if found is None:
             continue
         for slug, n in found:
+            if n == ALIAS:
+                block("This `gh` command defines or runs a gh alias or extension (`gh alias "
+                      "set/import`, or a subcommand that is not a built-in gh command). An alias "
+                      "can hide `gh pr merge`, which this gate cannot inspect. Run the real "
+                      "`gh pr merge N -R owner/repo` command instead; the human defines aliases "
+                      "or adds trusted extension names to `gh_allowed_subcommands` in user-level "
+                      "config.")
             if n == BAD_SELECTOR:
                 block("`gh` repo selectors in this merge command are conflicting or not a plain "
                       "owner/repo (-R/--repo, PR URL). Use one explicit `-R owner/repo`.")

@@ -21,7 +21,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (bash_command, block, find_approval, load_config,  # noqa: E402
-                     read_event, run_argv, run_cwd, run_hook, segments, words)
+                     read_event, regex_hits, run_argv, run_cwd, run_hook, segments, words)
 import _common  # noqa: E402
 
 
@@ -151,8 +151,9 @@ def main():
     gate = "|".join(f"(?:{p.pattern})" for p in pats) or None
     segs = segments(cmd, gate)
     git_global = _common.PARSE_FLAGS["git_global_option"]
-    for seg in segs:
-        if not any(p.search(seg) for p in pats):
+    hits = regex_hits(pats, segs)  # time-budgeted: a runaway pattern blocks
+    for idx, seg in enumerate(segs):
+        if idx not in hits:
             continue
         for tgt in targets_of(seg, cfg, cmd, git_global):
             pre = tgt != "unknown" and tgt in (cfg.get("deploy_preapproved") or [])

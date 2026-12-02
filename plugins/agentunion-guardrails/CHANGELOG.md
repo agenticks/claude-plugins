@@ -1,0 +1,17 @@
+# Changelog
+
+## 0.1.1
+
+Security fixes from the round-8 review.
+
+- merge-gate: `gh` arguments are walked like cobra's flag stripping, so `gh pr -R o/r merge N`, `gh pr --repo o/r merge N`, `gh --hostname h pr merge N` and `gh -R o/r api .../merge` are seen as merges. A `gh pr` command with an unknown flag before the sub-subcommand and a `merge` word after it is treated as a merge. `gh alias set|import`, and any subcommand that is not a built-in gh command (an alias or an extension), are blocked because an alias can hide `gh pr merge`. User-level `gh_allowed_subcommands` lists extension names you trust.
+- Work folder: `state-guard` blocks Bash commands that delete, move or rename the work folder (`rm`, `rmdir`, `mv`, `find -delete`, `git clean -d`, globs, `cd x && rm`) and a Write/Edit that replaces it with a file. Project directories that had a work folder are remembered in `projects.json` in the user-level state directory (not in the project); if a registered project loses its folder, the factory gates stay on and say how to re-enable (`mkdir .factory`) or unregister (`python3 hooks/scripts/_common.py unregister <dir>`).
+- Project config: `deploy_patterns` from a project file are matched as literal text (whitespace-flexible), never as regexes, so a repository cannot ship a catastrophic pattern. Pattern matching runs in a child process with a time budget (5 s, `AGENTUNION_GUARDRAILS_REGEX_BUDGET`); a pattern that does not finish blocks the call instead of timing out the hook (which Claude Code treats as allow). User-level patterns may still be regexes.
+- destructive-gate: `rm -r` targets are expanded before the check (`$HOME`, `${HOME}`, `"$HOME"/`, `~`, `~user`, `{a,b}`, globs). `/`, `/*`, other users' homes and top-level system folders are blocked, and so are `$VAR`, `$(...)` and backtick arguments that leave only slashes or globs (`$X`, `$X/`, `$X/*`). `$TMPDIR/build` style paths stay allowed.
+- secret-read-gate: `env` with only flags or assignments and no command, `printenv` with no variable names, `export -p`, `declare`/`typeset` with no names (`-p`, `-x`, `-px`) and `compgen -v/-e/-A variable` are blocked. `env VAR=x cmd`, `env -i`, `env -S`, `printenv NAME`, `declare -p NAME` and `set -euo pipefail` still pass.
+
+Tests: 368 -> 514 cases.
+
+## 0.1.0
+
+First public release.

@@ -3,12 +3,15 @@
 Hook contract (Claude Code): JSON on stdin. Exit 0 allows. Exit 2 blocks and
 stderr is shown to the model. Anything else is a non-blocking error.
 """
+import glob
 import json
 import math
 import os
 import re
+import select
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -53,6 +56,7 @@ EXEC_KEYS = ("run_state_command", "browser_ps_command")
 # Project config (a file the repository ships) may only TIGHTEN. Every key not
 # listed here is ignored with a warning: it could loosen a gate or disable a hook.
 PROJECT_UNION = ("deploy_patterns", "browser_forbidden")   # add patterns / forbidden flags
+PROJECT_LITERAL = ("deploy_patterns",)  # project entries are literal text, never regexes
 PROJECT_TRUE = ("enable_factory_hooks", "block_git_stash")  # may switch on, never off
 PROJECT_MAX = ("disk_min_free_gb",)                         # may raise the floor
 PROJECT_MIN = ("approval_ttl_hours",)                       # may shorten the TTL
@@ -60,6 +64,12 @@ PROJECT_FILL = ("test_command", "source_globs")             # only where the use
 PROJECT_INTERSECT = ("ci_branch_allow_prefixes",)           # may remove allowed prefixes
 
 _warned = set()
+
+
+def literal_pattern(text):
+    """A project-supplied pattern as a regex that matches the text literally (whitespace runs
+    match any whitespace run). Linear time: no repetition of groups, no alternation."""
+    return r"\s+".join(re.escape(x) for x in text.split())
 
 
 def _warn_once(msg):
@@ -116,6 +126,8 @@ def _apply_project(cfg, proj, path):
                 _warn_once(f"ignoring `{k}` in project config {path}: commands are accepted only "
                            "from user-level config (~/.config/agentunion-guardrails/config.json).")
             elif k in PROJECT_UNION and _strs(v):
+                if k in PROJECT_LITERAL:  # a repository must not ship a regex (ReDoS)
+                    v = [literal_pattern(x) for x in v if x.strip()]
                 cfg[k] = list(cfg.get(k) or []) + [x for x in v if x not in (cfg.get(k) or [])]
             elif k in PROJECT_TRUE and v is True:
                 cfg[k] = True
@@ -364,6 +376,8 @@ def _unwrap(argv, extra, stdin_ok=None):
             elif a.startswith("-R") and len(a) > 2:
                 repos.append(a[2:])
                 k += 1
+            elif a == "--hostname":  # takes a value, which is not the subcommand
+                k += 2
             else:
                 k += 1
         argv = ["gh"] + argv[k:] + [x for r in repos for x in ("--repo", r)]
@@ -467,6 +481,66 @@ def _coarse_split(cmd):
     return [s.strip() for s in re.split(r"&&|\|\||;|\||\n|&", cmd) if s.strip()]
 
 
+def regex_budget():
+    try:
+        return max(0.1, float(os.environ.get("AGENTUNION_GUARDRAILS_REGEX_BUDGET", "5")))
+    except ValueError:
+        return 5.0
+
+
+def regex_hits(patterns, texts, flags=0):
+    """-> set of indexes of `texts` that any of `patterns` (compiled regexes or strings) matches.
+    Evaluated in a forked child with a time budget: a pattern that does not finish in time
+    (catastrophic backtracking) BLOCKS the call (exit 2) instead of letting the hook's outer
+    timeout expire, which Claude Code treats as allow. Falls back to in-process matching
+    where fork is unavailable."""
+    pats = [re.compile(p, flags) if isinstance(p, str) else p for p in patterns]
+    if not pats or not texts:
+        return set()
+
+    def run():
+        return {i for i, t in enumerate(texts) if any(p.search(t) for p in pats)}
+
+    if not hasattr(os, "fork"):
+        return run()
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # child
+        try:
+            os.close(r)
+            os.write(w, json.dumps(sorted(run())).encode())
+            os._exit(0)
+        except BaseException:
+            os._exit(3)
+    os.close(w)
+    deadline, buf, done = time.time() + regex_budget(), b"", False
+    try:
+        while True:
+            left = deadline - time.time()
+            if left <= 0:
+                break
+            if not select.select([r], [], [], left)[0]:
+                break
+            chunk = os.read(r, 65536)
+            if not chunk:
+                done = True
+                break
+            buf += chunk
+    finally:
+        os.close(r)
+        if not done:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        _, status = os.waitpid(pid, 0)
+    if not done or status != 0:
+        block("Pattern evaluation did not finish within the time budget (a catastrophic regex "
+              "in `deploy_patterns`, `disk_heavy_patterns` or a hook gate?). Blocking this call "
+              "instead of letting the hook time out. Fix the pattern in user-level config.")
+    return set(json.loads(buf.decode() or "[]"))
+
+
 def segments(cmd, gate=None):
     """Simple commands of a shell line, each as a string `words()` splits back exactly.
     If the line cannot be parsed and mentions something `gate` (a regex) looks for,
@@ -474,7 +548,7 @@ def segments(cmd, gate=None):
     PARSE_FLAGS["git_global_option"] = False
     cmds, ok = parse_commands(cmd)
     if not ok:
-        if gate and re.search(gate, cmd):
+        if gate and regex_hits([gate], [cmd]):
             block("This command line could not be parsed safely (unbalanced quotes or "
                   "nesting too deep) and it mentions something this hook guards. Rewrite it "
                   "as plain commands.")
@@ -490,7 +564,7 @@ def words(seg):
 
 
 def block(reason):
-    sys.stderr.write("[factory guardrail] " + reason.strip() + "\n")
+    sys.stderr.write("[factory guardrail] " + reason.strip() + missing_note() + "\n")
     sys.exit(2)
 
 
@@ -560,8 +634,8 @@ _PROTECTED_NAMES = ("approvals.jsonl", "agentunion-guardrails.json", "FACTORY_GU
 
 
 def protected_dirs(cfg=None):
-    dirs = [state_dir(), config_dir()]
-    return [os.path.realpath(os.path.expanduser(d)) for d in dirs]
+    dirs = [os.path.expanduser(d) for d in (state_dir(), config_dir())]
+    return dirs + [r for r in (os.path.realpath(d) for d in dirs) if r not in dirs]
 
 
 def touches_protected_path(path, cfg=None):
@@ -592,8 +666,161 @@ def command_mentions_protected(cmd, cfg=None):
     return False
 
 
+def protected_workdirs(cfg):
+    """Existing work folders (absolute paths) that deleting or moving would switch the factory
+    gates off: those of the cwd, CLAUDE_PROJECT_DIR and registered ancestors of the cwd."""
+    wd = work_dir_name(cfg)
+    if os.path.isabs(wd):
+        return [os.path.normpath(wd)] if os.path.exists(wd) else []
+    reg = _registry()["projects"]
+    out = []
+    for d in project_dirs():
+        real = os.path.realpath(d)
+        for base in [d, real] + [r for r in reg if real.startswith(r.rstrip(os.sep) + os.sep)]:
+            p = os.path.normpath(os.path.join(base, wd))
+            if os.path.exists(p) and p not in out:
+                out.append(p)
+    return out + [os.path.realpath(p) for p in out if os.path.realpath(p) not in out]
+
+
+def _arg_forms(arg):
+    a = os.path.expanduser(os.path.expandvars(arg))
+    forms = [os.path.normpath(os.path.abspath(a))]
+    if re.search(r"[*?\[]", a):
+        forms += [os.path.normpath(os.path.abspath(m)) for m in glob.glob(a)[:200]]
+    return forms + [os.path.realpath(f) for f in forms]
+
+
+def _names_workdir(arg, prots, ancestors):
+    names = {os.path.basename(p) for p in prots}
+    for f in _arg_forms(arg):
+        if f in prots or os.path.basename(f) in names:
+            return True
+        if ancestors and any(p.startswith(f.rstrip(os.sep) + os.sep) for p in prots):
+            return True
+    return False
+
+
+def command_removes_workdir(cmd, cfg):
+    """True if a shell command would delete, move or rename the factory work folder (rm, rmdir,
+    unlink, trash, mv, find -delete/-exec rm, git clean -d on an untracked folder). By spelling,
+    like the other state checks: a tripwire for accidents and naive attempts."""
+    prots = protected_workdirs(cfg)
+    if not prots:
+        return False
+    for seg in segments(cmd):  # no gate: an unparseable line falls back to a coarse split
+        w = words(seg)
+        if not w:
+            continue
+        prog, args = w[0], w[1:]
+        flags = [a for a in args if a.startswith("-") and a != "--"]
+        pos = [a for a in args if not a.startswith("-") or a == "-"]
+        if prog in ("rm", "rmdir", "unlink", "trash", "trash-put", "gio"):
+            rec = any(re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*", f) or f == "--recursive" for f in flags)
+            if any(_names_workdir(a, prots, rec) for a in pos):
+                return True
+        elif prog == "mv":
+            srcs = pos if any(f in ("-t", "--target-directory") or f.startswith("--target-directory=")
+                              for f in flags) else pos[:-1]
+            if any(_names_workdir(a, prots, False) for a in srcs):
+                return True
+        elif prog == "find":
+            if any(x in args for x in ("-delete", "-exec", "-execdir", "-ok", "-okdir")) \
+                    and (any(_names_workdir(a, prots, False) for a in pos) or any(
+                        os.path.basename(p) in " ".join(args) for p in prots)):
+                if "-delete" in args or re.search(r"-(exec|execdir|ok|okdir)\s+\S*(rm|rmdir|mv|trash)\b", seg):
+                    return True
+        elif prog == "git" and args[:1] == ["clean"]:
+            cl = "".join(f.lstrip("-") for f in flags if not f.startswith("--"))
+            if "d" in cl and "n" not in cl and "--dry-run" not in flags:
+                for p in prots:
+                    tracked = subprocess.run(["git", "ls-files", "--", p], capture_output=True,
+                                             text=True, cwd=os.path.dirname(p)).stdout.strip()
+                    if not tracked:
+                        return True
+    return False
+
+
 def _hook_name():
     return os.path.splitext(os.path.basename(sys.argv[0]))[0]
+
+
+def registry_path():
+    return os.path.join(state_dir(), "projects.json")
+
+
+def _registry():
+    try:
+        with open(registry_path()) as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) and isinstance(d.get("projects"), dict) else {"projects": {}}
+    except (OSError, ValueError):
+        return {"projects": {}}
+
+
+def _save_registry(reg):
+    path = registry_path()
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        json.dump(reg, fh, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def project_dirs():
+    return [d for d in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR", "")) if d]
+
+
+def work_dir_name(cfg):
+    return cfg.get("work_dir") or ".factory"
+
+
+def registered_projects():
+    return sorted(_registry()["projects"])
+
+
+def active_projects(cfg):
+    """-> (projects whose work folder exists, registered projects whose folder is gone) for the
+    current cwd / CLAUDE_PROJECT_DIR. A registered project directory that is an ancestor of the
+    cwd counts too, so `cd src` does not switch the gates off. Registers new projects in the
+    user-level registry (outside the project: the agent cannot edit it, state-guard blocks it)."""
+    wd, reg = work_dir_name(cfg), _registry()["projects"]
+    present, missing, seen = [], [], set()
+    for d in project_dirs():
+        real = os.path.realpath(d)
+        cands = [real] + [r for r in reg if r != real and real.startswith(r.rstrip(os.sep) + os.sep)]
+        for c in cands:
+            if c in seen:
+                continue
+            seen.add(c)
+            if os.path.isdir(os.path.join(c, wd)):
+                present.append(c)
+            elif c in reg:
+                missing.append(c)
+    new = [p for p in present if p not in reg]
+    if new:
+        try:
+            r = _registry()
+            for p in new:
+                r["projects"][p] = {"work_dir": wd, "first_seen": int(time.time())}
+            _save_registry(r)
+        except OSError as e:
+            _warn_once(f"could not record project in {registry_path()}: {e}")
+    return present, missing
+
+
+MISSING = []  # registered projects whose work folder is gone (set by _skip_reason)
+
+
+def missing_note():
+    if not MISSING:
+        return ""
+    return (f" NOTE: the work folder of registered project {', '.join(MISSING)} is missing, so the "
+            "factory gates stay ON (fail closed). Only the human should change this: recreate the "
+            "folder (`mkdir <project>/.factory`), or stop guarding the project with "
+            f"`python3 {os.path.abspath(__file__)} unregister <project>` "
+            f"(or delete its entry from {registry_path()}).")
 
 
 def _skip_reason(name):
@@ -606,15 +833,34 @@ def _skip_reason(name):
     if name in off or name in (cfg.get("disabled_hooks") or []):
         return "disabled"
     if name in FACTORY_HOOKS and not cfg.get("enable_factory_hooks"):
-        dirs = [os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR", "")]
-        if not any(d and os.path.isdir(os.path.join(d, cfg.get("work_dir") or ".factory"))
-                   for d in dirs):
+        try:
+            present, missing = active_projects(cfg)
+        except Exception:
+            present, missing = [], []
+        MISSING.extend(missing if not present else [])
+        if not present and not missing:
             return "no factory work folder"
     return ""
 
 
+def _cli(argv):
+    if len(argv) >= 2 and argv[0] == "unregister":
+        reg = _registry()
+        gone = reg["projects"].pop(os.path.realpath(os.path.expanduser(argv[1])), None)
+        _save_registry(reg)
+        print("unregistered" if gone is not None else "not registered")
+        return 0
+    if argv[:1] == ["list"]:
+        print("\n".join(registered_projects()))
+        return 0
+    sys.stderr.write("usage: _common.py unregister <project-dir> | list\n")
+    return 2
+
+
 # Runs when a hook script imports this module: allow silently if the hook is
 # switched off or needs a work folder the project does not have.
+if __name__ == "__main__":
+    sys.exit(_cli(sys.argv[1:]))
 if _hook_name() in FACTORY_HOOKS | ALWAYS_ON:
     if _skip_reason(_hook_name()):
         sys.stdin.read()

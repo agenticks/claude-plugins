@@ -4,7 +4,8 @@
 Blocks:
 - docker volume rm / prune, docker system prune, docker restart of the engine
   (other sessions' containers and the only copy of a demo DB lived there)
-- rm -rf on the home directory or a top-level folder under it
+- rm -r on /, /*, a home directory ($HOME, ${HOME}, ~, ~user) or a top-level folder under it,
+  or an argument that can still expand to one ($VAR, $(...), globs)
 - git stash in any form, only when config block_git_stash is true (worktrees share one stash list; parallel agents
   swapped each other's changes)
 - git checkout -- <path> / git restore while a mutation run marker exists
@@ -13,6 +14,7 @@ Warns (non-blocking):
 - git reset --soft onto a remote ref (after a fetch it silently reverts the
   base's new commits; squash onto the branch's own merge-base)
 """
+import glob
 import os
 import re
 import sys
@@ -24,11 +26,68 @@ from _common import (run_hook, bash_command, block, load_config, read_event, seg
 HOME = os.path.expanduser("~")
 
 
+def _homes():
+    """Every home directory we can name: ours, other users' (passwd), and the folders that hold them."""
+    homes = {os.path.realpath(HOME), HOME}
+    try:
+        import pwd
+        homes |= {p.pw_dir for p in pwd.getpwall() if p.pw_dir and p.pw_dir != "/"}
+    except (ImportError, KeyError):
+        pass
+    return {os.path.normpath(h) for h in homes}
+
+
+def _braces(s, limit=64):
+    """Expand simple one-level {a,b} groups, as the shell would."""
+    out, todo = [], [s]
+    while todo and len(out) < limit:
+        x = todo.pop()
+        m = re.search(r"\{([^{}]*,[^{}]*)\}", x)
+        if not m:
+            out.append(x)
+            continue
+        todo += [x[:m.start()] + alt + x[m.end():] for alt in m.group(1).split(",")]
+    return out + todo
+
+
+def _tilde(a):
+    if a.startswith("~+"):
+        return os.getcwd() + a[2:]
+    if a.startswith("~-"):
+        return os.environ.get("OLDPWD", "") + a[2:]
+    return os.path.expanduser(a)
+
+
+def _is_home_or_root(p):
+    p = os.path.normpath(p)
+    homes = _homes()
+    parents = {os.path.dirname(h) for h in homes}  # /Users, /home
+    return p in homes or p in parents or os.path.dirname(p) in homes | {"/"} or p == "/" \
+        or os.path.realpath(p) in homes
+
+
 def home_root(arg):
-    p = os.path.abspath(os.path.expanduser(arg.rstrip("/"))) if arg else ""
-    if p in ("/", HOME):
+    """True if `arg` (an rm -r target) is, or could expand to, `/`, a top-level system folder,
+    a home directory (any user's) or a top-level folder in one. Expands environment variables,
+    ~, ~user, {a,b} and globs first. An argument that still holds an unresolved `$`, backtick or
+    `$(` is refused when nothing but a glob or slash follows it (`$X`, `$X/`, `$X/*`)."""
+    if not arg:
+        return False
+    if arg == "$" or arg.startswith("`"):  # shlex split `$(...)` / a backtick substitution apart
         return True
-    return os.path.dirname(p) == HOME
+    for form in _braces(os.path.expandvars(arg)):
+        # unresolved $VAR / ${VAR} / $(cmd) / `cmd`: refuse when only slashes and globs remain
+        rest = re.sub(r"`[^`]*`|\$\([^)]*\)|\$\{[^}]*\}|\$\w+", "\0", form)
+        if "\0" in rest and re.fullmatch(r"[/*?.\[\]\0]*", rest):
+            return True
+        a = _tilde(form)
+        base = os.path.abspath(a.rstrip("/") or "/")
+        cands = [base]
+        if re.search(r"[*?\[]", a):
+            cands += glob.glob(os.path.abspath(a))[:2000]
+        if any(_is_home_or_root(c) for c in cands):
+            return True
+    return False
 
 
 def main():
@@ -48,7 +107,9 @@ def main():
         if w[0] == "rm" and any(re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*", f) or f == "--recursive" for f in w[1:]):
             for a in w[1:]:
                 if not a.startswith("-") and home_root(a):
-                    block(f"`rm -r {a}` targets the home directory or a top-level folder in it.")
+                    block(f"`rm -r {a}` targets, or could expand to, `/`, a home directory or a "
+                          "top-level folder in one. Name the exact subfolder with a literal path "
+                          "(no unresolved $VAR, `...`, $(...) or glob that can reach it).")
         if w[:2] == ["git", "stash"] and cfg.get("block_git_stash"):
             block("`git stash` is shared across all worktrees of a repo; parallel agents "
                   "swap each other's changes. Use a WIP commit or a patch file.")

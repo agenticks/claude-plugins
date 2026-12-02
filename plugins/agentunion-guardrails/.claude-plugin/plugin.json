@@ -1,6 +1,6 @@
 {
   "name": "agentunion-guardrails",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Claude Code hooks that stop secret dumps, destructive cleanup, builds on a full disk and duplicate browser launches; with a .factory/ folder they also require human approval for merge and deploy, test evidence before commit, a scope check before a PR, and a retry budget.",
   "author": {
     "name": "agenticks"

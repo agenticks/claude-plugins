@@ -6,7 +6,10 @@ Blocks Write/Edit/MultiEdit/NotebookEdit of, and any Bash command that mentions:
   or a user-configured `approvals_file`),
 - the user-level config directory (~/.config/agentunion-guardrails/),
 - project config files (.factory/guardrails.json, .claude/agentunion-guardrails.json),
-- the environment variables that relocate them.
+- the environment variables that relocate them,
+- Bash commands that delete, move or rename the factory work folder (`.factory/`), which
+  would switch the factory gates off (a project that once had one stays guarded anyway: the
+  user-level registry in the state directory remembers it).
 
 Only the UserPromptSubmit hook (approval-recorder), which runs from the human's own
 prompt, writes approvals. Detection is by spelling, so it catches mistakes and naive
@@ -17,7 +20,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (run_hook, bash_command, block, command_mentions_protected,  # noqa: E402
-                     load_config, read_event, touches_protected_path)
+                     command_removes_workdir, load_config, protected_workdirs,
+                     read_event, touches_protected_path)
 
 
 def main():
@@ -27,9 +31,21 @@ def main():
     ti = ev.get("tool_input") or {}
     hit = False
     if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
-        hit = touches_protected_path(ti.get("file_path") or ti.get("notebook_path") or "", cfg)
+        path = ti.get("file_path") or ti.get("notebook_path") or ""
+        hit = touches_protected_path(path, cfg)
+        if not hit and path and os.path.realpath(os.path.expanduser(path)) \
+                in protected_workdirs(cfg):
+            block("This would replace the factory work folder with a file, which switches the "
+                  "factory gates off. Ask the human.")
     elif tool == "Bash":
-        hit = command_mentions_protected(bash_command(ev), cfg)
+        cmd = bash_command(ev)
+        hit = command_mentions_protected(cmd, cfg)
+        if not hit and command_removes_workdir(cmd, cfg):
+            block("This command would delete, move or rename the factory work folder "
+                  f"(`{cfg.get('work_dir') or '.factory'}/`). The factory gates (merge, deploy, "
+                  "test evidence, scope, budget) are enabled by that folder, so removing it "
+                  "switches them off. Only the human does that. Ask the human; do not work "
+                  "around it.")
     if hit:
         block("This touches the guardrails' own state (approvals store or guardrail config). "
               "Approvals are created only by the human typing 'approve merge <n>' or "
@@ -39,4 +55,4 @@ def main():
 
 
 if __name__ == "__main__":
-    run_hook(main, r"agentunion|approvals|guardrails", always_tools=("Write", "Edit", "MultiEdit", "NotebookEdit"))
+    run_hook(main, r"agentunion|approvals|guardrails|\b(rm|rmdir|unlink|trash|mv|find|git)\b", always_tools=("Write", "Edit", "MultiEdit", "NotebookEdit"))
