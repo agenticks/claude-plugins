@@ -497,10 +497,6 @@ def parse_commands(cmd, depth=0):
     return out, ok
 
 
-def _coarse_split(cmd):
-    return [s.strip() for s in re.split(r"&&|\|\||;|\||\n|&", cmd) if s.strip()]
-
-
 def regex_budget():
     try:
         return max(0.1, float(os.environ.get("AGENTUNION_GUARDRAILS_REGEX_BUDGET", "5")))
@@ -563,8 +559,7 @@ def regex_hits(patterns, texts, flags=0):
 
 def segments(cmd, gate=None):
     """Simple commands of a shell line, each as a string `words()` splits back exactly.
-    If the line cannot be parsed and mentions something `gate` (a regex) looks for,
-    block: a gate must not be bypassed by a quoting trick."""
+    A line that cannot be parsed is blocked for every gate (`gate` is kept for callers)."""
     PARSE_FLAGS["git_global_option"] = False
     PARSE_FLAGS["env_split"] = False
     cmds, ok = parse_commands(cmd)
@@ -575,17 +570,11 @@ def segments(cmd, gate=None):
               "--ignore-environment, -, -0, --null, -u NAME, --unset NAME, --unset=NAME, --). "
               "Options such as -S, -C, -a, -P, -L, -U, clusters and abbreviations can hide a "
               "command from every gate. Use plain `env VAR=x cmd ...` instead.")
-    if not ok and re.search(r"(^|[^\w-])env($|[^\w-])", cmd):
-        # tokenizing failed, so the env allowlist never ran: fail closed
-        block("This command line could not be parsed (unbalanced quotes) and it uses `env`, "
-              "whose options the guardrails cannot check. Rewrite it as plain commands, using "
-              "`env VAR=x cmd ...` without options other than -i and -u NAME.")
     if not ok:
-        if gate and regex_hits([gate], [cmd]):
-            block("This command line could not be parsed safely (unbalanced quotes or "
-                  "nesting too deep) and it mentions something this hook guards. Rewrite it "
-                  "as plain commands.")
-        return _coarse_split(cmd) + [shlex.join(c) for c in cmds]
+        # Fail closed for every gate: a line the tokenizer rejects (unbalanced quotes, nesting too
+        # deep) cannot be checked, and quote-split spellings (e"n"v, \env) defeat any text match.
+        block("This command line could not be parsed (unbalanced quotes or nesting too deep), so "
+              "the guardrails cannot check it. Rewrite it as a well-quoted command.")
     return [shlex.join(c) for c in cmds]
 
 

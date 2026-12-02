@@ -328,7 +328,7 @@ expect 2 $D "subshell parentheses"            "$(bash_ev '(docker volume prune -
 expect 2 $D "git -C then stash"               "$(bash_ev 'git -C . stash')"
 expect 2 $D "rm -fr home folder"              "$(bash_ev 'rm -fr ~/Documents')"
 expect 2 $D "unbalanced quote fails closed"   "$(bash_ev 'echo "unterminated; docker volume prune')"
-expect 0 $D "unbalanced quote, nothing guarded" "$(bash_ev 'echo "unterminated')"
+expect 2 $D "unbalanced quote, nothing guarded (0.1.6: blocks)" "$(bash_ev 'echo "unterminated')"
 expect 0 $D "heredoc body with apostrophe"    "$(bash_ev $'git commit -m "$(cat <<\'EOF\'\ndon\'t do it\nEOF\n)"')"
 expect 0 $D "single-quoted backticks are text" "$(bash_ev "git commit -m 'use \`git stash\` less'")"
 S=secret-read-gate
@@ -1065,9 +1065,23 @@ expect 2 merge-gate "r12 unbalanced quote: env -S \"gh pr merge 1" "$(bash_ev 'e
 expect 2 secret-read-gate "r12 unbalanced quote with env"   "$(bash_ev "echo 'x; env")"
 expect 2 state-guard "r12 unbalanced quote with env (always on)" "$(bash_ev 'ls "a; env')"
 expect 2 $E "r12 unbalanced, env after punctuation"    "$(bash_ev "true;env 'x")"
-expect 0 $E "r12 unbalanced quote without env word"    "$(bash_ev "echo 'unterminated")"
+expect 2 $E "r12 unbalanced quote without env word (0.1.6: blocks)"    "$(bash_ev "echo 'unterminated")"
 expect 0 $E "r12 word environment is not env"          "$(bash_ev 'echo environment variables')"
 expect 0 $E "r12 hyphenated word is not env"           "$(bash_ev 'echo my-env')"
+
+# --- v0.1.6: every unparseable line blocks, for every gate
+for g in destructive-gate merge-gate secret-read-gate deploy-gate disk-gate state-guard test-evidence-gate browser-singleton; do
+  expect 2 $g "r13 e\"n\"v -S unbalanced"           "$(bash_ev "e\"n\"v -S 'rm -rf ~")"
+  expect 2 $g "r13 \\env -S unbalanced"             "$(bash_ev '\env -S "gh pr merge 1')"
+  expect 2 $g "r13 e''nv -S unbalanced"             "$(bash_ev "e''nv -S 'rm -rf ~")"
+  expect 2 $g "r13 plain unbalanced quote"          "$(bash_ev "echo 'hi")"
+done
+expect 2 state-guard "r13 unbalanced double quote, no env, no gh" "$(bash_ev 'echo "unterminated; ls')"
+expect 2 state-guard "r13 nesting too deep"         "$(bash_ev 'echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo hi)))))))))')"
+expect 2 merge-gate "r13 unbalanced inside bash -c" "$(bash_ev "bash -c 'echo \"x'")"
+expect 0 state-guard "r13 well-quoted line still passes"  "$(bash_ev "echo 'it is fine' \"and this\"; ls")"
+expect 0 destructive-gate "r13 apostrophe inside double quotes" "$(bash_ev "echo \"it's fine\"")"
+expect 0 merge-gate "r13 heredoc body with apostrophe"      "$(bash_ev $'cat <<EOF\nit\'s a heredoc\nEOF')"
 
 cfg "true" "[]"
 cd "$T/bare"

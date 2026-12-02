@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6
+
+- Every Bash line that cannot be tokenized (unbalanced quotes, nesting too deep, an unparseable `bash -c` or `$(...)` body) is now blocked centrally by `segments()`, for every gate including the always-on `state-guard`, with a message asking for a well-quoted command. The 0.1.5 text match for the word `env` on such lines is gone: it missed quote-split spellings (`e"n"v -S 'rm -rf ~`, `\env`), and a line that does not parse cannot run correctly in a shell anyway. The coarse-split fallback is removed.
+- Tests: 753 -> 791. Two tests that expected an unparseable line to pass now expect a block.
+
 ## 0.1.5
 
 `env` option handling is now allowlist-only, by design. The guardrails no longer model env's option grammar (GNU and BSD differ, and every round found another spelling).
