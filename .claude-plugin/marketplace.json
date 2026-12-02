@@ -1,0 +1,16 @@
+{
+  "name": "agentunion",
+  "owner": {
+    "name": "agenticks"
+  },
+  "description": "Claude Code plugins from agenticks: safety guardrail hooks for coding agents.",
+  "plugins": [
+    {
+      "name": "agentunion-guardrails",
+      "source": "./plugins/agentunion-guardrails",
+      "description": "Safety hooks for Claude Code: secret dumps, destructive cleanup, disk, browser duplicates; plus approval, evidence and scope gates when a .factory/ folder exists.",
+      "version": "0.1.0",
+      "license": "Apache-2.0"
+    }
+  ]
+}

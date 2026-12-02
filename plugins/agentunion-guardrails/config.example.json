@@ -1,0 +1,36 @@
+{
+  "approval_ttl_hours": 4,
+  "work_dir": ".factory",
+  "test_command": "npm test",
+  "run_state_command": [
+    "~/bin/run-state.sh"
+  ],
+  "deploy_preapproved": [
+    "staging"
+  ],
+  "deploy_patterns": [
+    "\\bgit\\s+push\\s+\\S*(heroku|deploy|prod)\\S*",
+    "\\bheroku\\s+(releases:rollback|ps:restart|container:release)\\b",
+    "\\bflyctl\\s+deploy\\b|\\bfly\\s+deploy\\b",
+    "\\bkubectl\\s+(apply|rollout|set\\s+image)\\b",
+    "\\bvercel\\s+(--prod|deploy\\s+--prod)\\b"
+  ],
+  "ci_branch_allow_prefixes": [
+    "wip/",
+    "tmp/"
+  ],
+  "disk_min_free_gb": 5,
+  "browser_forbidden": [
+    "headless"
+  ],
+  "browser_ps_command": [
+    "/bin/ps",
+    "-axo",
+    "args"
+  ],
+  "deploy_targets": {
+    "heroku-prod": "prod",
+    "myapp-production": "prod",
+    "*-staging": "staging"
+  }
+}
